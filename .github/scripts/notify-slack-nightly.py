@@ -37,6 +37,7 @@ MAPPING_PATH = REPO_ROOT / ".github" / "slack-channels.yaml"
 
 API_ROOT = "https://api.github.com"
 OWNER_IDS_PATH = REPO_ROOT / ".github" / "slack-owner-ids.yaml"
+CODEOWNERS_PATH = REPO_ROOT / "CODEOWNERS"
 
 # Jobs that publish the gh-pages badge rather than exercise the guide. They run
 # with `if: always()`, so they are present even when the test failed.
@@ -210,6 +211,33 @@ def emit_warning(message: str, *, json_output: bool = False) -> None:
     print(message, file=sys.stderr if json_output else sys.stdout)
 
 
+def codeowners_pattern(pattern: str) -> re.Pattern:
+    """Compile a CODEOWNERS pattern into a regex over a repo-relative file path.
+
+    Covers the syntax GitHub honors: `*`, `**`, `?`, a leading or inner `/`
+    anchoring the pattern to the repo root, and a trailing `/` naming a
+    directory. Same matcher as .github/workflows/slash-test-nightly.yaml.
+    """
+    anchored = "/" in pattern[:-1]
+    body = pattern.removeprefix("/").removesuffix("/")
+    tokens = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}
+    regex = "".join(
+        tokens.get(part) or re.escape(part) for part in re.split(r"(\*\*/|\*\*|\*|\?)", body)
+    )
+    tail = "/.*" if pattern.endswith("/") else "" if body.endswith("/*") else "(?:/.*)?"
+    return re.compile(f"{'^' if anchored else '^(?:.*/)?'}{regex}{tail}$")
+
+
+def code_owners_of(text: str, file: str) -> list[str]:
+    """Return the lowercased owners on the last CODEOWNERS line matching file."""
+    owners: list[str] = []
+    for line in text.splitlines():
+        pattern, *rest = line.split("#", 1)[0].split() or [""]
+        if pattern and codeowners_pattern(pattern).match(file):
+            owners = rest
+    return [owner.lower() for owner in owners]
+
+
 def resolve_owner_mentions(workflow_file: str, *, json_output: bool = False) -> list[str]:
     """Return Slack mentions for the guide owners of a nightly workflow."""
     workflow_path = REPO_ROOT / ".github" / "workflows" / workflow_file
@@ -217,25 +245,46 @@ def resolve_owner_mentions(workflow_file: str, *, json_output: bool = False) -> 
         return []
 
     scenario = None
+    guide_path = None
     for line in workflow_path.read_text(encoding="utf-8").splitlines():
-        if re.match(r"^\s*standup_scenario:", line):
-            match = re.search(r"\|\|\s*['\"]([^'\"]+)['\"]", line)
+        if not scenario and re.match(r"^\s*standup_scenario:", line):
+            # The value is a bare literal, or the fallback of an `inputs.x || 'literal'`
+            # expression where that input is declared. Both spellings appear.
+            match = re.search(r"(?:\|\|\s*)?['\"]([^'\"]+)['\"]", line)
             if match:
                 scenario = match.group(1)
-                break
-        if re.match(r"^\s*guide_name:", line):
+        if not scenario and re.match(r"^\s*guide_name:", line):
             match = re.match(r"^\s*guide_name:\s*['\"]?([^'\"\s]+)", line)
             if match:
                 scenario = match.group(1)
-                break
-    if not scenario:
+        if not guide_path and re.match(r"^\s*guide_path:", line):
+            match = re.match(r"^\s*guide_path:\s*['\"]?([^'\"\s]+)", line)
+            if match:
+                guide_path = match.group(1)
+
+    # A bespoke e2e lane names its guide directory in `guide_path` (its
+    # `guide_name` is only a label, e.g. async-multitenant for
+    # guides/batch-serving/asynchronous-processing/multitenant), so prefer it.
+    guides_root = (REPO_ROOT / "guides").resolve()
+    if guide_path:
+        guide_dir = (REPO_ROOT / guide_path).resolve()
+    elif scenario:
+        guide_dir = (guides_root / scenario).resolve()
+    else:
+        return []
+    if not guide_dir.is_relative_to(guides_root):
         return []
 
-    owners_path = REPO_ROOT / "guides" / scenario / "OWNERS"
-    if not owners_path.is_file():
+    # The owners of a guide are the code owners of its README.md. Team and
+    # email entries have no login to map to a Slack ID and are skipped.
+    if not CODEOWNERS_PATH.is_file():
         return []
-    with owners_path.open(encoding="utf-8") as fh:
-        owners = yaml.safe_load(fh) or {}
+    readme = (guide_dir / "README.md").relative_to(REPO_ROOT).as_posix()
+    logins = {
+        owner[1:]
+        for owner in code_owners_of(CODEOWNERS_PATH.read_text(encoding="utf-8"), readme)
+        if owner.startswith("@") and "/" not in owner
+    }
 
     try:
         with OWNER_IDS_PATH.open(encoding="utf-8") as fh:
@@ -244,11 +293,6 @@ def resolve_owner_mentions(workflow_file: str, *, json_output: bool = False) -> 
         slack_ids = {}
 
     slack_ids = {str(login).lower(): user_id for login, user_id in slack_ids.items()}
-    logins = {
-        str(login).lower()
-        for role in ("approvers", "reviewers")
-        for login in (owners.get(role) or [])
-    }
     mentions = {
         f"<@{slack_ids[login]}>"
         for login in logins
