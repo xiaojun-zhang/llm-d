@@ -89,7 +89,7 @@ Each Encode, PD and Prefill pod keeps a 40 GiB host-memory buffer in the host's 
 
 The replica counts are sized for the reference hardware in the Notes column (16 GPUs for aggregated serving on NVIDIA GPUs, 20 for E/PD and E/P/D). To try the guide on a smaller cluster, lower `replicas` in the overlay's Deployments, keeping at least one pod per role.
 
-SGLang serves the E/PD topology with Intel XPU Encode workers and an NVIDIA GPU PD worker: see the [SGLang XPU Encode + GPU PD profile](./e-disaggregation/profiles/sglang-xpu-encode-gpu-pd.md), which has its own variables and cluster requirements.
+SGLang serves the E/PD topology with Intel XPU Encode workers and an NVIDIA GPU PD worker, or with Intel Xeon CPU and NVIDIA GPU Encode workers and NVIDIA GPU PD workers: see the [SGLang XPU Encode + GPU PD profile](./e-disaggregation/profiles/sglang-xpu-encode-gpu-pd.md) and the [SGLang CPU and GPU Encode + GPU PD profile](./e-disaggregation/profiles/sglang-cpu-gpu-encode-gpu-pd.md), which have their own variables and cluster requirements.
 
 > [!NOTE]
 > Intel XPU pods request their GPUs through Kubernetes Dynamic Resource Allocation (DRA, `resource.k8s.io/v1` `ResourceClaimTemplate`): the cluster needs the Intel DRA driver and the `gpu.intel.com` `DeviceClass`. TPU pods schedule onto a `tpu7x` node pool with a `2x2x1` topology and request all 4 chips of the node (GKE requires it), with `--tensor-parallel-size=4` to use them; change the `nodeSelector`, chip count, and tensor parallelism together if your slice differs. They also set `priorityClassName: medium`, which this guide does not create: create it or drop the field.

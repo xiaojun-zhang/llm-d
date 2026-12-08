@@ -1,0 +1,82 @@
+## SGLang E/PD router overrides for a mixed pool of CPU and GPU Encode workers.
+##
+## The llm-d Router selects the PD worker and, for a multimodal request, one
+## Encode worker, which it names in the x-llm-d-encoder-hosts-ports request
+## header. The PD worker sends all media of the request to that Encode worker.
+
+router:
+  extraServicePorts:
+    - name: http
+      port: 80
+      protocol: TCP
+      targetPort: 8081
+
+  epp:
+    # TODO: Remove this image override once an official llm-d-router release
+    # includes device-aware-weighted-filter.
+    image:
+      registry: ghcr.io/llm-d
+      repository: llm-d-router-endpoint-picker
+      tag: "main"
+    flags:
+      # device-aware-weighted-filter is an Alpha plugin.
+      allow-experimental-plugins: true
+    pluginsConfigFile: "e-pd-device-aware-config.yaml"
+    pluginsCustomConfig:
+      e-pd-device-aware-config.yaml: |
+        apiVersion: llm-d.ai/v1
+        kind: EndpointPickerConfig
+        plugins:
+        - type: always-disagg-multimodal-decider
+        - type: disagg-profile-handler
+          parameters:
+            deciders:
+              encode: always-disagg-multimodal-decider
+        - type: encode-filter
+        - type: decode-filter
+        - type: token-producer
+          parameters:
+            estimate:
+              image:
+                mode: dynamic
+                defaultResolution:
+                  width: 1280
+                  height: 720
+                dynamic:
+                  # One visual token per 32x32-pixel region for Qwen3-VL
+                  # (patch 16 x spatial merge 2).
+                  factor: 1024
+        - type: inflight-load-producer
+        - type: device-aware-weighted-filter
+          parameters:
+            # The number of in-flight requests the GPU Encode worker carries
+            # for each in-flight request on one CPU Encode worker. Calibrate
+            # it for the hardware, see the profile page.
+            acceleratorToCPURatio: 8
+        - type: active-request-scorer
+        - type: queue-scorer
+        - type: kv-cache-utilization-scorer
+        - type: max-score-picker
+        # The pool holds Encode workers, which do not serve /v1/models.
+        - type: models-responder
+        schedulingProfiles:
+        - name: encode
+          plugins:
+          - pluginRef: encode-filter
+          - pluginRef: device-aware-weighted-filter
+          - pluginRef: active-request-scorer
+          - pluginRef: max-score-picker
+        - name: decode
+          plugins:
+          - pluginRef: decode-filter
+          - pluginRef: queue-scorer
+            weight: 2
+          - pluginRef: kv-cache-utilization-scorer
+            weight: 2
+          - pluginRef: max-score-picker
+
+  # No role label: the router selects Encode workers as well as PD workers.
+  modelServers:
+    matchLabels:
+      llm-d.ai/guide: "e-disaggregation"
+      llm-d.ai/engine-type: "sglang"

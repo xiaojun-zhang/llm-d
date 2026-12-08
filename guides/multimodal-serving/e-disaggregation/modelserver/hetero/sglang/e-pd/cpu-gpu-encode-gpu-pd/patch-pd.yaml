@@ -1,0 +1,149 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: decode
+  labels:
+    app.kubernetes.io/component: pd
+    llm-d.ai/accelerator-variant: gpu
+    llm-d.ai/accelerator-vendor: nvidia
+    llm-d.ai/role: decode
+spec:
+  progressDeadlineSeconds: 7200
+  replicas: 4
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: pd
+      llm-d.ai/accelerator-variant: gpu
+      llm-d.ai/accelerator-vendor: nvidia
+      llm-d.ai/role: decode
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: pd
+        llm-d.ai/accelerator-variant: gpu
+        llm-d.ai/accelerator-vendor: nvidia
+        llm-d.ai/role: decode
+    spec:
+      terminationGracePeriodSeconds: 120
+      initContainers:
+        - name: wait-for-encoders
+          image: REPLACE_MODEL_SERVER_IMAGE
+          imagePullPolicy: IfNotPresent
+          command: ["python3", "-c"]
+          args:
+            - |
+              import socket
+              import time
+
+              pending = {
+                  "encode-gpu-0.encode",
+                  "encode-cpu-0.encode",
+                  "encode-cpu-1.encode",
+                  "encode-cpu-2.encode",
+                  "encode-cpu-3.encode",
+              }
+              deadline = time.monotonic() + 1800
+              while pending and time.monotonic() < deadline:
+                  for host in list(pending):
+                      try:
+                          with socket.create_connection((host, 8000), timeout=5):
+                              pending.remove(host)
+                              print(f"{host}:8000 is ready", flush=True)
+                      except OSError:
+                          pass
+                  if pending:
+                      time.sleep(5)
+              if pending:
+                  raise SystemExit(
+                      "timed out waiting for encoder endpoints: "
+                      + ", ".join(sorted(pending))
+                  )
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+      containers:
+        - name: modelserver
+          imagePullPolicy: IfNotPresent
+          command: ["python3", "-m", "sglang.launch_server"]
+          args:
+            - --model-path=Qwen/Qwen3-VL-8B-Instruct
+            - --served-model-name=Qwen/Qwen3-VL-8B-Instruct
+            - --host=0.0.0.0
+            - --port=8000
+            - --enable-multimodal
+            - --skip-server-warmup
+            - --language-only
+            - --encoder-transfer-backend=zmq_to_scheduler
+            - --encoder-urls
+            - http://encode-gpu-0.encode:8000
+            - http://encode-cpu-0.encode:8000
+            - http://encode-cpu-1.encode:8000
+            - http://encode-cpu-2.encode:8000
+            - http://encode-cpu-3.encode:8000
+            - --tensor-parallel-size=1
+            - --disable-radix-cache
+            - --log-level=info
+            - --enable-metrics
+            - --uvicorn-access-log-exclude-prefixes=/metrics
+          env:
+            - name: HF_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: llm-d-hf-token
+                  key: HF_TOKEN
+            # A forward on a CPU Encode worker blocks its HTTP server for
+            # seconds, which fails the encoder health checks of the PD worker.
+            - name: SGLANG_ENCODER_BOOTSTRAP_HEALTH_CHECK_INTERVAL
+              value: "0"
+            # The llm-d Router names the Encode worker it selected for a
+            # request in this header. SGLang builds without router-selected
+            # encoders ignore the variable and split each request's media
+            # across all --encoder-urls.
+            - name: SGLANG_ENCODER_ROUTING_HEADER
+              value: x-llm-d-encoder-hosts-ports
+            - name: PYTHONUNBUFFERED
+              value: "1"
+          resources:
+            requests:
+              cpu: "8"
+              memory: 64Gi
+              nvidia.com/gpu: "1"
+            limits:
+              cpu: "16"
+              memory: 128Gi
+              nvidia.com/gpu: "1"
+          volumeMounts:
+            - name: shm
+              mountPath: /dev/shm
+          startupProbe:
+            httpGet:
+              path: /v1/models
+              port: modelserver
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 30
+            failureThreshold: 180
+          readinessProbe:
+            httpGet:
+              path: /v1/models
+              port: modelserver
+            periodSeconds: 10
+            timeoutSeconds: 30
+            failureThreshold: 6
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: modelserver
+            initialDelaySeconds: 1800
+            periodSeconds: 30
+            timeoutSeconds: 30
+            failureThreshold: 10
+      volumes:
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Gi
