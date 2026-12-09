@@ -20,7 +20,7 @@ Text-only requests skip the Encode workers.
 > * the llm-d Router `device-aware-weighted-filter` plugin, in the `ghcr.io/llm-d/llm-d-router-endpoint-picker:main` image that the router values select; and
 > * an SGLang PD image that supports `SGLANG_ENCODER_ROUTING_HEADER` (see [Image Provenance](#image-provenance)).
 >
-> A PD image without that support ignores the variable and divides each request's media items across all Encode workers. This profile has not been run on a Kubernetes cluster.
+> A PD image without that support ignores the variable and divides each request's media items across all Encode workers, so that every request waits for the CPU Encode workers. In validation, this division served fewer requests per second than the same deployment without CPU Encode workers: slightly fewer with an L40S GPU Encode worker, and about a third as many with an H200 GPU Encode worker.
 
 ## Reference Configuration
 
@@ -31,6 +31,7 @@ Text-only requests skip the Encode workers.
 | CPU Encode worker | 32 CPUs and 64 GiB per replica, bound to one NUMA node, vision attention `amx_attn` |
 | GPU Encode worker | 1 NVIDIA GPU |
 | PD workers | 1 NVIDIA GPU each, TP=1 |
+| Validated hardware | 5 NVIDIA L40S GPUs and 2 Intel Xeon 6747P CPUs (4 NUMA nodes) in one node |
 | Encoder discovery | Static StatefulSet DNS names in `--encoder-urls` on the PD workers; the Router discovers the same pods by label |
 | Encode selection | llm-d Router `device-aware-weighted-filter`, `acceleratorToCPURatio: 12` |
 | Embedding transfer | SGLang `zmq_to_scheduler` |
@@ -182,6 +183,11 @@ patches:
 ```
 <!-- llm-d-cicd:skip end -->
 
+> [!IMPORTANT]
+> The profile was validated end to end in the reference topology on one node with NVIDIA L40S GPUs and two Intel Xeon 6747P CPUs, and with three PD workers on one node with NVIDIA H200 GPUs and two Intel Xeon Platinum 8558P CPUs. Both nodes have four NUMA nodes of 24 cores.
+>
+> Site-local settings supplied placement, GPU allocation through DRA, the model cache, and the EPP image, and turned off EPP metrics authentication. The PD workers ran `docker.io/lmsysorg/sglang:v0.5.23` with SGLang support for `SGLANG_ENCODER_ROUTING_HEADER` applied to its Python sources, and the EPP image was built from the llm-d Router change that adds `device-aware-weighted-filter`. The Encode images and the SGLang arguments other than the model path matched the portable profile.
+
 ## Profile Verification
 
 After following the common installation workflow, wait for the workers:
@@ -198,12 +204,12 @@ kubectl rollout status deployment/decode \
 kubectl get pods -n "${NAMESPACE}" -o wide
 ```
 
-Confirm the NUMA binding of each CPU Encode worker:
+Confirm the NUMA binding of each CPU Encode worker. Each one runs on the physical cores of one NUMA node (`Cpus_allowed_list`), with its memory bound to that node (`bind:<node>`):
 
 ```bash
 for ordinal in 0 1 2 3; do
-  kubectl logs "encode-cpu-${ordinal}" -n "${NAMESPACE}" -c modelserver \
-    | grep -m1 'OpenMP threads on CPUs'
+  kubectl exec "encode-cpu-${ordinal}" -n "${NAMESPACE}" -c modelserver -- \
+    sh -c 'grep Cpus_allowed_list /proc/1/status; grep -o -m1 "bind:[0-9]*" /proc/1/numa_maps'
 done
 ```
 
@@ -215,15 +221,15 @@ kubectl logs -l llm-d.ai/role=decode -n "${NAMESPACE}" -c modelserver \
   | grep 'mm items to 1 encoder(s).*selected by the router'
 ```
 
-A PD image without router-selected Encode worker support logs `Dispatching 1 mm items to 5 encoder(s)` without the `selected by the router` suffix. The PD worker matches the Router's pod IP against the host names of its `--encoder-urls` after resolving them, so the first request that names an Encode worker can take the division across all Encode workers and log `Routed encoder hints ... name no registered encoder`.
+A PD image without router-selected Encode worker support logs `Dispatching 1 mm items to 5 encoder(s)` without the `selected by the router` suffix. The PD worker matches the Router's pod IP against the host names of its `--encoder-urls`, which it resolves when it starts. After an Encode worker restarts with a new pod IP, the requests that name it take the division across all Encode workers until the PD worker resolves the host names again, which a request with an unmatched header starts at most once every 5 seconds, and the PD worker logs `Routed encoder hints ... name no registered encoder`.
 
 To see the device-class decisions, install the Router with `--set router.epp.flags.v=4`; the EPP then logs `Selected endpoint device class` with the in-flight requests of both classes for each multimodal request.
 
 ## Tuning
 
-* `acceleratorToCPURatio` approximates how many times faster the GPU Encode worker encodes a request than one CPU Encode worker. It depends on the CPU, the GPU, and the media; compare tail time to first token at nearby values under the target load.
+* `acceleratorToCPURatio` approximates how many times faster the GPU Encode worker encodes a request than one CPU Encode worker. It depends on the CPU, the GPU, and the media; compare tail time to first token at nearby values under the target load. In the validation, the value closest to that factor did best: `6` on the L40S node, which served more requests per second with lower P99 time to first token than `4`, `8`, and `12`, and `16` rather than `8` on the H200 node. [When to Use This Profile](#when-to-use-this-profile) gives the factor of each node.
 * To change the number of CPU Encode workers, update the `encode-cpu` replica count, the `--encoder-urls`, and the endpoints of the `wait-for-encoders` init container in `patch-pd.yaml`.
-* With the kubelet static CPU Manager policy, a CPU Encode worker runs one OpenMP thread per physical core of its exclusive CPUs: 32 CPUs on a host with two hardware threads per core run 16 threads. Without that policy, it runs as many threads as its CPU limit, on that many physical cores of its NUMA node.
+* With the kubelet static CPU Manager policy, a CPU Encode worker runs one OpenMP thread per physical core of its exclusive CPUs: 32 CPUs on a host with two hardware threads per core run 16 threads. Without that policy, it runs one thread on each physical core of its NUMA node, up to its CPU limit.
 
 ## When to Use This Profile
 
@@ -233,7 +239,12 @@ This profile is intended for workloads where:
 * multimodal encoding on the GPU Encode workers limits time to first token or throughput; and
 * the GPU nodes have Xeon CPUs with AMX that are otherwise idle.
 
-Performance gains are model-, hardware-, and workload-dependent. Compare this deployment with GPU-only Encode workers using a representative workload before production use.
+Performance gains are model-, hardware-, and workload-dependent. The validation used the requests of the LMSYS study: eight 1920x1080 images, 128 input tokens, and 256 output tokens each, at 1 to 2 requests per second.
+
+* An L40S GPU Encode worker encoded a request about five times faster than a CPU Encode worker on one NUMA node of a Xeon 6747P. This profile served about 1.2 times the requests per second of the same deployment without CPU Encode workers, with 1.2 to 1.3 times lower P99 time to first token.
+* An H200 GPU Encode worker encoded a request about 17 times faster than a CPU Encode worker on one NUMA node of a Xeon Platinum 8558P. With `acceleratorToCPURatio` 8 and 16, the CPU Encode workers gave no consistent gain.
+
+Compare this deployment with GPU-only Encode workers using a representative workload before production use.
 
 ## Limitations
 
