@@ -13,7 +13,7 @@ This experimental guide deploys encode-disaggregated multimodal inference worklo
 The logical worker roles are common across serving engines, but orchestration and embedding transfer are engine-specific:
 
 * **vLLM** - the llm-d Router selects Encode and downstream workers, and the routing sidecar coordinates EC Connector transfers.
-* **SGLang** - the llm-d Router selects the PD worker, which dispatches media items to statically configured Encode workers.
+* **SGLang** - the llm-d Router selects the PD worker, which dispatches media items to statically configured Encode workers. With CPU and GPU Encode workers, the Router also selects the Encode worker of each request.
 
 llm-d supports two encode-disaggregated topologies:
 
@@ -67,6 +67,7 @@ Choose between topologies:
 | vLLM | E/PD | AMD GPU | `modelserver/amd/vllm/e-pd/moriio/` | `router/vllm/e-pd-disaggregation.values.yaml` + `amd.e-pd-disaggregation.values.yaml` | MoRI-IO for the embeddings: [AMD E/PD and E/P/D over MoRI-IO](#amd-epd-and-epd-over-mori-io) |
 | vLLM | E/P/D | AMD GPU | `modelserver/amd/vllm/e-p-d/moriio/` | `router/vllm/e-p-d-disaggregation.values.yaml` + `amd.e-p-d-disaggregation.values.yaml` | MoRI-IO for the embeddings and the KV cache: [AMD E/PD and E/P/D over MoRI-IO](#amd-epd-and-epd-over-mori-io) |
 | SGLang | E/PD | Intel XPU Encode + GPU PD | `modelserver/hetero/sglang/e-pd/xpu-encode-gpu-pd/` | `router/sglang/e-pd-disaggregation.values.yaml` | [SGLang XPU Encode + GPU PD profile](./profiles/sglang-xpu-encode-gpu-pd.md) |
+| SGLang | E/PD | Intel Xeon CPU and NVIDIA GPU Encode + GPU PD | `modelserver/hetero/sglang/e-pd/cpu-gpu-encode-gpu-pd/` | `router/sglang/e-pd-device-aware.values.yaml` | [SGLang CPU and GPU Encode + GPU PD profile](./profiles/sglang-cpu-gpu-encode-gpu-pd.md) |
 
 ## Prerequisites
 
@@ -117,7 +118,7 @@ export MONITORING_COMPONENT="monitoring-epd"
 export ROUTER_INFERENCE_POOL_CREATE="true"
 ```
 
-For SGLang E/PD, use the variables and cluster requirements in the [SGLang XPU Encode + GPU PD profile](./profiles/sglang-xpu-encode-gpu-pd.md).
+For SGLang E/PD, use the variables and cluster requirements in the [SGLang XPU Encode + GPU PD profile](./profiles/sglang-xpu-encode-gpu-pd.md) or the [SGLang CPU and GPU Encode + GPU PD profile](./profiles/sglang-cpu-gpu-encode-gpu-pd.md).
 
 ### Complete Common Prerequisites
 
@@ -330,7 +331,7 @@ If you deployed in Gateway Mode, also remove the Gateway by following [the gatew
 
 ## vLLM Architecture
 
-The following request flows apply to the vLLM profiles. The SGLang control and data path is described in the [SGLang XPU Encode + GPU PD profile](./profiles/sglang-xpu-encode-gpu-pd.md#architecture).
+The following request flows apply to the vLLM profiles. The SGLang control and data paths are described in the [SGLang XPU Encode + GPU PD profile](./profiles/sglang-xpu-encode-gpu-pd.md#architecture) and the [SGLang CPU and GPU Encode + GPU PD profile](./profiles/sglang-cpu-gpu-encode-gpu-pd.md#architecture).
 
 ### EC Connector
 

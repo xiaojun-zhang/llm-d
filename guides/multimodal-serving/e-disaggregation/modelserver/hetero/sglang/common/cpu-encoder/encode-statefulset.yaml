@@ -1,0 +1,187 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: encode-cpu
+  labels:
+    app.kubernetes.io/component: encode
+    llm-d.ai/accelerator-variant: cpu
+    llm-d.ai/accelerator-vendor: intel
+    llm-d.ai/role: encode
+spec:
+  serviceName: encode
+  # One replica per NUMA node that serves as an Encode worker.
+  replicas: 4
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: encode
+      llm-d.ai/accelerator-variant: cpu
+      llm-d.ai/accelerator-vendor: intel
+      llm-d.ai/role: encode
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: encode
+        llm-d.ai/accelerator-variant: cpu
+        llm-d.ai/accelerator-vendor: intel
+        llm-d.ai/role: encode
+    spec:
+      serviceAccountName: sa
+      # Each image's embeddings reach the PD worker over TCP; prefer the hosts
+      # that run PD workers.
+      affinity:
+        podAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    llm-d.ai/role: decode
+                topologyKey: kubernetes.io/hostname
+      terminationGracePeriodSeconds: 120
+      containers:
+        - name: modelserver
+          image: REPLACE_MODEL_SERVER_IMAGE
+          imagePullPolicy: IfNotPresent
+          # Binds the encoder to the physical cores and memory of one NUMA
+          # node, with one OpenMP thread per core, then starts SGLang with
+          # the container args. A pod whose CPUs lie in one NUMA node (the
+          # kubelet static CPU manager policy with NUMA alignment) uses that
+          # node; otherwise the replicas take the NUMA nodes in turn by
+          # StatefulSet ordinal.
+          command:
+            - python3
+            - -c
+            - |
+              import os
+              import socket
+              import sys
+
+
+              def cpu_set(text):
+                  cpus = set()
+                  for part in text.strip().split(","):
+                      if part:
+                          first, _, last = part.partition("-")
+                          cpus.update(range(int(first), int(last or first) + 1))
+                  return cpus
+
+
+              def read(path):
+                  with open(path) as f:
+                      return f.read()
+
+
+              allowed = os.sched_getaffinity(0)
+              node_cpus = {}
+              for entry in os.listdir("/sys/devices/system/node"):
+                  if entry.startswith("node") and entry[4:].isdigit():
+                      cpus = cpu_set(read(f"/sys/devices/system/node/{entry}/cpulist"))
+                      if cpus & allowed:
+                          node_cpus[int(entry[4:])] = cpus & allowed
+
+              ordinal = int(socket.gethostname().rsplit("-", 1)[1])
+              node = sorted(node_cpus)[ordinal % len(node_cpus)]
+              cores = {}
+              for cpu in sorted(node_cpus[node]):
+                  siblings = read(f"/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list")
+                  cores.setdefault(siblings.strip(), cpu)
+              cores = sorted(cores.values())[: int(os.environ["ENCODER_CPU_LIMIT"])]
+
+              os.environ["OMP_NUM_THREADS"] = str(len(cores))
+              print(f"NUMA node {node}: {len(cores)} OpenMP threads on CPUs {cores}", flush=True)
+              os.execvp(
+                  "numactl",
+                  [
+                      "numactl",
+                      "--physcpubind=" + ",".join(map(str, cores)),
+                      f"--membind={node}",
+                      "python3",
+                      "-m",
+                      "sglang.launch_server",
+                      *sys.argv[1:],
+                  ],
+              )
+          args:
+            - --model-path=Qwen/Qwen3-VL-8B-Instruct
+            - --served-model-name=Qwen/Qwen3-VL-8B-Instruct
+            - --host=0.0.0.0
+            - --port=8000
+            - --enable-multimodal
+            - --encoder-only
+            - --encoder-transfer-backend=zmq_to_scheduler
+            - --skip-tokenizer-init
+            - --device=cpu
+            - --dtype=bfloat16
+            - --tensor-parallel-size=1
+            - --log-level=info
+            - --enable-metrics
+            - --uvicorn-access-log-exclude-prefixes=/metrics
+          env:
+            - name: HF_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: llm-d-hf-token
+                  key: HF_TOKEN
+            - name: ENCODER_CPU_LIMIT
+              valueFrom:
+                resourceFieldRef:
+                  resource: limits.cpu
+                  divisor: "1"
+            # Stop Intel OpenMP threads from spinning while idle.
+            - name: KMP_BLOCKTIME
+              value: "0"
+            - name: PYTHONUNBUFFERED
+              value: "1"
+          # numactl sets the memory policy, which the runtime default seccomp
+          # profile allows only with CAP_SYS_NICE.
+          securityContext:
+            seccompProfile:
+              type: RuntimeDefault
+            capabilities:
+              add:
+                - SYS_NICE
+          ports:
+            - name: modelserver
+              containerPort: 8000
+              protocol: TCP
+          # Equal integer CPU requests and limits make the pod Guaranteed, so
+          # the kubelet static CPU manager policy gives it exclusive CPUs. Size
+          # the CPUs to one NUMA node.
+          resources:
+            requests:
+              cpu: "32"
+              memory: 64Gi
+            limits:
+              cpu: "32"
+              memory: 64Gi
+          volumeMounts:
+            - name: shm
+              mountPath: /dev/shm
+          # A CPU forward blocks the HTTP server, so the probes check the port
+          # only.
+          startupProbe:
+            tcpSocket:
+              port: modelserver
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 30
+            failureThreshold: 180
+          readinessProbe:
+            tcpSocket:
+              port: modelserver
+            periodSeconds: 10
+            timeoutSeconds: 30
+            failureThreshold: 6
+          livenessProbe:
+            tcpSocket:
+              port: modelserver
+            initialDelaySeconds: 1800
+            periodSeconds: 30
+            timeoutSeconds: 30
+            failureThreshold: 10
+      volumes:
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 8Gi

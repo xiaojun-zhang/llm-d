@@ -1,0 +1,43 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../../../../../../recipes/modelserver/base/single-host/default
+  - ../../common
+  - ../../common/cpu-encoder
+  - ../../common/gpu-encoder
+
+components:
+  - ../../../../../../../recipes/modelserver/components/images/gpu-sglang/release
+
+# These labels are shared by all workloads. Hardware labels remain on each
+# workload so the CPU Encode, GPU Encode, and GPU PD workers are identified
+# correctly.
+labels:
+  - pairs:
+      app.kubernetes.io/name: sglang-cpu-gpu-encode-gpu-pd
+      llm-d.ai/engine-type: sglang
+      llm-d.ai/guide: e-disaggregation
+      llm-d.ai/model: Qwen3-VL-8B-Instruct
+    includeSelectors: true
+    includeTemplates: true
+
+patches:
+  - path: patch-pd.yaml
+    target:
+      kind: Deployment
+      name: decode
+
+# The image component runs before patch-pd.yaml adds the init container, so the
+# init container takes the image of the PD container.
+replacements:
+  - source:
+      kind: Deployment
+      name: decode
+      fieldPath: spec.template.spec.containers.[name=modelserver].image
+    targets:
+      - select:
+          kind: Deployment
+          name: decode
+        fieldPaths:
+          - spec.template.spec.initContainers.[name=wait-for-encoders].image
