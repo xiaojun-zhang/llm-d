@@ -10,6 +10,13 @@ metadata:
 spec:
   progressDeadlineSeconds: 7200
   replicas: 4
+  # A rollout replaces one PD worker at a time and creates no extra pod, so it
+  # needs no GPU beyond those of the replicas.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
   selector:
     matchLabels:
       app.kubernetes.io/component: pd
