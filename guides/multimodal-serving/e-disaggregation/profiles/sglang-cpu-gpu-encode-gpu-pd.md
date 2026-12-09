@@ -32,7 +32,7 @@ Text-only requests skip the Encode workers.
 | GPU Encode worker | 1 NVIDIA GPU |
 | PD workers | 1 NVIDIA GPU each, TP=1 |
 | Encoder discovery | Static StatefulSet DNS names in `--encoder-urls` on the PD workers; the Router discovers the same pods by label |
-| Encode selection | llm-d Router `device-aware-weighted-filter`, `acceleratorToCPURatio: 8` |
+| Encode selection | llm-d Router `device-aware-weighted-filter`, `acceleratorToCPURatio: 12` |
 | Embedding transfer | SGLang `zmq_to_scheduler` |
 
 > [!NOTE]
@@ -68,9 +68,9 @@ Client -> Proxy -> llm-d Router -> GPU PD worker (x-llm-d-encoder-hosts-ports: <
 
 ### Device-Aware Encode Selection
 
-With `C` CPU Encode workers, `A` GPU Encode workers, and ratio `R` (`acceleratorToCPURatio`), the filter keeps the CPU class while the CPU class has fewer in-flight requests than `GPU in-flight requests * C / (R * A)`, in integer arithmetic. An idle pool starts on the GPU class. A request counts as in flight on its Encode worker from its selection until its response completes.
+With `C` CPU Encode workers, `A` GPU Encode workers, and ratio `R` (`acceleratorToCPURatio`), the filter keeps the CPU class while the CPU class has fewer in-flight requests than `GPU in-flight requests * C / (R * A)`, in integer arithmetic. An idle pool starts on the GPU class. A request counts as in flight on its Encode worker from its selection until its response completes. This is the budget of the Dynamo device-aware encoder router, where `DYN_ENCODER_CUDA_TO_CPU_RATIO` sets `R`; the reference configuration uses `R = 12`, the value of the LMSYS study.
 
-Under sustained load each CPU Encode worker carries `1/R` of the in-flight requests of the GPU Encode worker, so the CPU class holds `C / (R * A + C)` of the in-flight requests: one third with the reference configuration. With requests sent one at a time, the GPU Encode worker serves all of them; with `R = 8` and four CPU Encode workers, a CPU Encode worker receives a request only while the GPU Encode worker has at least two requests in flight.
+Under sustained load each CPU Encode worker carries `1/R` of the in-flight requests of the GPU Encode worker, so the CPU class holds `C / (R * A + C)` of the in-flight requests: one quarter with the reference configuration. With requests sent one at a time, the GPU Encode worker serves all of them; with `R = 12` and four CPU Encode workers, a CPU Encode worker receives a request only while the GPU Encode worker has at least three requests in flight.
 
 ## Manifest Composition
 

@@ -52,7 +52,7 @@ router:
             # The number of in-flight requests the GPU Encode worker carries
             # for each in-flight request on one CPU Encode worker. Calibrate
             # it for the hardware, see the profile page.
-            acceleratorToCPURatio: 8
+            acceleratorToCPURatio: 12
         - type: active-request-scorer
         - type: queue-scorer
         - type: kv-cache-utilization-scorer

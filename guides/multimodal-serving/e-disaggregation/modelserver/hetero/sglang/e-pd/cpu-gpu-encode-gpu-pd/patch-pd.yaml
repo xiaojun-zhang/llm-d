@@ -96,6 +96,9 @@ spec:
             - --log-level=info
             - --enable-metrics
             - --uvicorn-access-log-exclude-prefixes=/metrics
+            # The PD worker settings of the LMSYS study.
+            - --page-size=16
+            - --prefill-max-requests=1
           env:
             - name: HF_TOKEN
               valueFrom:
