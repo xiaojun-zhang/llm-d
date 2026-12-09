@@ -33,7 +33,7 @@ Text-only requests skip the Encode workers.
 | PD workers | 1 NVIDIA GPU each, TP=1 |
 | Validated hardware | 5 NVIDIA L40S GPUs and 2 Intel Xeon 6747P CPUs (4 NUMA nodes) in one node |
 | Encoder discovery | Static StatefulSet DNS names in `--encoder-urls` on the PD workers; the Router discovers the same pods by label |
-| Encode selection | llm-d Router `device-aware-weighted-filter`, `acceleratorToCPURatio: 12` |
+| Encode selection | llm-d Router `device-aware-weighted-filter`, `acceleratorToCPURatio: 6` |
 | Embedding transfer | SGLang `zmq_to_scheduler` |
 
 > [!NOTE]
@@ -69,9 +69,9 @@ Client -> Proxy -> llm-d Router -> GPU PD worker (x-llm-d-encoder-hosts-ports: <
 
 ### Device-Aware Encode Selection
 
-With `C` CPU Encode workers, `A` GPU Encode workers, and ratio `R` (`acceleratorToCPURatio`), the filter keeps the CPU class while the CPU class has fewer in-flight requests than `GPU in-flight requests * C / (R * A)`, in integer arithmetic. An idle pool starts on the GPU class. A request counts as in flight on its Encode worker from its selection until its response completes. This is the budget of the Dynamo device-aware encoder router, where `DYN_ENCODER_CUDA_TO_CPU_RATIO` sets `R`; the reference configuration uses `R = 12`, the value of the LMSYS study.
+With `C` CPU Encode workers, `A` GPU Encode workers, and ratio `R` (`acceleratorToCPURatio`), the filter keeps the CPU class while the CPU class has fewer in-flight requests than `GPU in-flight requests * C / (R * A)`, in integer arithmetic. An idle pool starts on the GPU class. A request counts as in flight on its Encode worker from its selection until its response completes. This is the budget of the Dynamo device-aware encoder router, where `DYN_ENCODER_CUDA_TO_CPU_RATIO` sets `R`. The LMSYS study uses `R = 12`, and the reference configuration `R = 6`; [Tuning](#tuning) explains the choice.
 
-Under sustained load each CPU Encode worker carries `1/R` of the in-flight requests of the GPU Encode worker, so the CPU class holds `C / (R * A + C)` of the in-flight requests: one quarter with the reference configuration. With requests sent one at a time, the GPU Encode worker serves all of them; with `R = 12` and four CPU Encode workers, a CPU Encode worker receives a request only while the GPU Encode worker has at least three requests in flight.
+Under sustained load each CPU Encode worker carries `1/R` of the in-flight requests of the GPU Encode worker, so the CPU class holds `C / (R * A + C)` of the in-flight requests: two fifths with the reference configuration. With requests sent one at a time, the GPU Encode worker serves all of them; with `R = 6` and four CPU Encode workers, a CPU Encode worker receives a request only while the GPU Encode worker has at least two requests in flight.
 
 ## Manifest Composition
 
@@ -227,7 +227,8 @@ To see the device-class decisions, install the Router with `--set router.epp.fla
 
 ## Tuning
 
-* `acceleratorToCPURatio` approximates how many times faster the GPU Encode worker encodes a request than one CPU Encode worker. It depends on the CPU, the GPU, and the media; compare tail time to first token at nearby values under the target load. In the validation, the value closest to that factor did best: `6` on the L40S node, which served more requests per second with lower P99 time to first token than `4`, `8`, and `12`, and `16` rather than `8` on the H200 node. [When to Use This Profile](#when-to-use-this-profile) gives the factor of each node.
+* `acceleratorToCPURatio` approximates how many times faster the GPU Encode worker encodes a request than one CPU Encode worker. It depends on the CPU, the GPU, and the media; compare tail time to first token at nearby values under the target load.
+  In the validation, the value closest to that factor did best. On the L40S node, the reference value `6` had the lowest P99 time to first token at every request rate and the highest mean throughput over the rates, compared with `4`, `8`, and `12`. On the H200 node, `16` did better than `8`. [When to Use This Profile](#when-to-use-this-profile) gives the factor of each node.
 * To change the number of CPU Encode workers, update the `encode-cpu` replica count, the `--encoder-urls`, and the endpoints of the `wait-for-encoders` init container in `patch-pd.yaml`.
 * With the kubelet static CPU Manager policy, a CPU Encode worker runs one OpenMP thread per physical core of its exclusive CPUs: 32 CPUs on a host with two hardware threads per core run 16 threads. Without that policy, it runs one thread on each physical core of its NUMA node, up to its CPU limit.
 
@@ -241,7 +242,7 @@ This profile is intended for workloads where:
 
 Performance gains are model-, hardware-, and workload-dependent. The validation used the requests of the LMSYS study: eight 1920x1080 images, 128 input tokens, and 256 output tokens each, at 1 to 2 requests per second.
 
-* An L40S GPU Encode worker encoded a request about five times faster than a CPU Encode worker on one NUMA node of a Xeon 6747P. This profile served about 1.2 times the requests per second of the same deployment without CPU Encode workers, with 1.2 to 1.3 times lower P99 time to first token.
+* An L40S GPU Encode worker encoded a request about five times faster than a CPU Encode worker on one NUMA node of a Xeon 6747P. This profile served 1.4 to 1.5 times the requests per second of the same deployment without CPU Encode workers, with 1.6 to 1.8 times lower P99 time to first token. With the study's ratio of 12, it served about 1.2 times the requests per second, with 1.2 to 1.3 times lower P99 time to first token.
 * An H200 GPU Encode worker encoded a request about 17 times faster than a CPU Encode worker on one NUMA node of a Xeon Platinum 8558P. With `acceleratorToCPURatio` 8 and 16, the CPU Encode workers gave no consistent gain.
 
 Compare this deployment with GPU-only Encode workers using a representative workload before production use.
