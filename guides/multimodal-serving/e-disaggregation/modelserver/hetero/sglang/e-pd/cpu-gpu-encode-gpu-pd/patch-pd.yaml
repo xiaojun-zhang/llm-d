@@ -114,6 +114,12 @@ spec:
               value: x-llm-d-encoder-hosts-ports
             - name: PYTHONUNBUFFERED
               value: "1"
+            # PyTorch otherwise starts one thread per physical core of the
+            # host, far more than the CPU limit.
+            - name: OMP_NUM_THREADS
+              valueFrom:
+                resourceFieldRef:
+                  resource: limits.cpu
           resources:
             requests:
               cpu: "8"

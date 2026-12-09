@@ -53,6 +53,13 @@ spec:
                   key: HF_TOKEN
             - name: PYTHONUNBUFFERED
               value: "1"
+            # PyTorch otherwise starts one thread per physical core of the
+            # host, far more than the CPU limit, and image preprocessing stalls
+            # on CPU throttling.
+            - name: OMP_NUM_THREADS
+              valueFrom:
+                resourceFieldRef:
+                  resource: limits.cpu
           ports:
             - name: modelserver
               containerPort: 8000
