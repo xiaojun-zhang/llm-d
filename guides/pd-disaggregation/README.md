@@ -333,7 +333,7 @@ kubectl apply -n ${NAMESPACE} \
 <!-- llm-d-cicd:skip end -->
 <!-- guide:deploy.modelserver.xpu[0] end -->
 
-The Intel XPU SGLang overlay (`xpu/sglang/base`) uses the nightly `llm-d-xpu-sglang` image, which bundles NIXL built against a Level Zero-enabled UCX, and registers the KV cache in XPU memory directly with NIXL; UCX then copies it through host buffers via `ze_copy` over TCP. It sets `UCX_MEMTYPE_CACHE=n` so UCX detects XPU memory instead of treating it as host memory, `--disaggregation-decode-retraction-backup=cpu_tensor` on decode, and `SGLANG_DISAGG_PREFILL_EARLY_SEND_CACHED_PREFIX=0` on prefill to avoid CUDA-only code paths.
+The Intel XPU SGLang overlay (`xpu/sglang/base`) uses the upstream `lmsysorg/sglang` XPU release image, which bundles NIXL built against a Level Zero-enabled UCX, and registers the KV cache in XPU memory directly with NIXL; UCX then copies it through host buffers via `ze_copy` over TCP. It sets `UCX_MEMTYPE_CACHE=n` so UCX detects XPU memory instead of treating it as host memory, and `--disaggregation-decode-retraction-backup=cpu_tensor` on decode.
 Its prefill liveness and readiness probes allow longer response times because `/health` waits for the scheduler; a long chunked prefill can temporarily make the endpoint return 503. Client disconnects through the Router do not currently cancel the corresponding SGLang P/D work, so plan capacity accordingly.
 
 To transfer KV over RDMA instead of TCP, set `INFRA_PROVIDER=rdma`. This overlay requests an RDMA NIC alongside each XPU using DRA and constrains the pair to the same PCIe root, then sets `UCX_TLS=ib,rc,ze_copy` while retaining `UCX_MEMTYPE_CACHE=n`. It requires the `dranet-rdma` DeviceClass and RDMA-capable NICs on both the prefill and decode nodes; the base overlay does not require DRANet.
@@ -467,7 +467,7 @@ The `metax` overlay runs vLLM on MetaX C500X over `NixlConnector` and the llm-d 
 **Requirements:**
 
 - The MetaX device plugin exposing `metax-tech.com/gpu`.
-- The public MetaX vLLM image (`ghcr.io/project-hami/vllm-metax`); air-gapped sites can retag it from a private registry.
+- Register and download the model server image before the cluster can pull it. See [MetaX C500X](../../docs/getting-started/accelerators.md#metax-c500x).
 - A pod network that allows Prefill↔Decode **TCP 5600** (NIXL side channel) in addition to HTTP 8000/8200. There is no RDMA requirement; TCP is enough for functional validation.
 
 **Configuration notes:**
@@ -498,7 +498,7 @@ The `hygon` overlay runs SGLang on Hygon BW1000 HCU (64&nbsp;GiB) with Mooncake 
 
 - The HAMi scheduler and the [Hygon HCU device plugin](https://github.com/HYGON-AI/k8s-hcu-device-plugin) `v3.0.2` or newer. Older plugins fail `Allocate` for pods with init containers, such as the decode pod's routing sidecar.
 - An RDMA device plugin exposing `rdma/hca_shared_devices_a`, and Multus `NetworkAttachmentDefinition`s `roce-rail-1` through `roce-rail-8` in namespace `default` so each pod has an address on every RoCE NIC. See [RDMA: Hygon HCU](../../docs/infrastructure/rdma/README.md#hygon-hcu) for the rail objects and how to check them.
-- Image `harbor.sourcefind.cn:5443/hcu/admin/base/sglang:0.5.12-ubuntu22.04-dtk2604-py3.10` (DTK 26.04). Air-gapped sites can retag it.
+- Download the model server image before deploying. See [Hygon BW1000 HCU](../../docs/getting-started/accelerators.md#hygon-bw1000-hcu).
 - Pods get `IPC_LOCK`, `SYS_RESOURCE`, and `SYS_ADMIN` so Mooncake can pin memory. Prefill and decode are anti-affined onto different nodes.
 
 **Configuration notes:**
@@ -527,7 +527,7 @@ The `biren` overlay is a **1 Prefill + 1 Decode** compatibility configuration: e
 
 - The Biren device plugin exposing `birentech.com/gpu`. Each role requests four GPUs.
 - An RDMA device plugin exposing `rdma/ib` inside pods (edit the resource name in the patches if yours differs, e.g. `rdma/hca` or `rdma/roce_gdr`). Each role requests one.
-- An image with vLLM and NIXL, compatible with BR166M.
+- Download the model server image before the cluster can pull it. See [Biren 166M](../../docs/getting-started/accelerators.md#biren-166m).
 
 **Configuration notes:**
 
